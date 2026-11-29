@@ -16,9 +16,7 @@ Data Integrity Safeguards:
 
 from __future__ import annotations
 
-import contextvars
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -26,6 +24,10 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.logging_config import get_logger
+from app.core.open_meteo_gate import (
+    execute_open_meteo_get,
+    extract_safe_provider_reason,
+)
 from app.core.ttl_cache import SingleFlightTTLCache
 from app.schemas.air_quality import AirQualityUnits, DataAttribution, DataProvenance
 from app.schemas.dashboard import LocationOption
@@ -46,6 +48,7 @@ from app.services.open_meteo import (
     OPEN_METEO_VARIABLES,
     InvalidLocationError,
     OpenMeteoProviderError,
+    OpenMeteoRateLimitError,
     OpenMeteoTimeoutError,
     OpenMeteoUpstreamHttpError,
     OpenMeteoValidationError,
@@ -598,19 +601,30 @@ def _resolve_historical_uncached(
 
     try:
         if http_client is not None:
-            http_res = http_client.get(
+            http_res = execute_open_meteo_get(
+                http_client,
                 cfg.open_meteo_base_url,
-                params=params,
-                timeout=timeout,
+                params,
+                request_category="historical",
+                location_id=location.id,
+                settings=cfg,
                 headers={"Accept": "application/json"},
+                timeout=timeout,
             )
         else:
             with httpx.Client(timeout=timeout) as client:
-                http_res = client.get(
+                http_res = execute_open_meteo_get(
+                    client,
                     cfg.open_meteo_base_url,
-                    params=params,
+                    params,
+                    request_category="historical",
+                    location_id=location.id,
+                    settings=cfg,
                     headers={"Accept": "application/json"},
                 )
+        if http_res.status_code == 429:
+            provider_reason = extract_safe_provider_reason(http_res)
+            raise OpenMeteoRateLimitError(provider_reason=provider_reason)
         if http_res.status_code != 200:
             raise OpenMeteoUpstreamHttpError(
                 f"Open-Meteo historical query returned HTTP {http_res.status_code}.",
@@ -870,14 +884,10 @@ def fetch_historical_city_comparison(
                 error_message=exc.message,
             )
 
-    # Bounded concurrency (max 4 workers for 4 configured cities).
-    # Copy contextvars per task so request correlation IDs propagate into worker logs.
-    with ThreadPoolExecutor(max_workers=len(AVAILABLE_LOCATIONS)) as executor:
-        futures = [
-            executor.submit(contextvars.copy_context().run, _load_one, loc)
-            for loc in AVAILABLE_LOCATIONS
-        ]
-        items = [future.result() for future in futures]
+    # Execute sequentially across configured cities to avoid 4x parallel Open-Meteo bursts.
+    # Because execution runs in the caller's thread, request correlation contextvars apply
+    # automatically and fault isolation per city is preserved.
+    items = [_load_one(loc) for loc in AVAILABLE_LOCATIONS]
 
     available_count = sum(1 for item in items if item.status == "available")
     unavailable_count = len(items) - available_count

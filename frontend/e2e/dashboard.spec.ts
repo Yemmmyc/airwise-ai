@@ -307,6 +307,10 @@ test.describe("Demo Mode Isolation & Recovery (H)", () => {
     await expect(
       page.getByRole("heading", { name: /Lagos, Nigeria Air Quality Dashboard/i })
     ).toBeVisible();
+    // Wait for initial live hydration & 4-city map mount requests to settle before clearing
+    // the request log so parallel CPU load cannot race initial mount calls with Demo Mode.
+    await expect(page.locator("#section-summary").getByText("78").first()).toBeVisible();
+    await expect(page.getByTestId("map-freshness-badge")).toHaveText("LIVE MODEL");
 
     // Activate Demo Mode explicitly
     mockApi.clearRequests();

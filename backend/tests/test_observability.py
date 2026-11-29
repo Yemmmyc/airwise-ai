@@ -565,15 +565,16 @@ def test_concurrent_history_compare_requests_isolate_worker_request_ids(
     from app.services.demo_data import AVAILABLE_LOCATIONS
     from app.services.open_meteo import OpenMeteoProviderError
 
-    # Synchronize all 8 worker threads (2 concurrent requests x 4 cities) so they
-    # execute simultaneously and deterministically verify zero context cross-talk.
-    barrier = threading.Barrier(len(AVAILABLE_LOCATIONS) * 2, timeout=5.0)
+    # Synchronize the two concurrent HTTP comparison requests (each executes its 4 cities
+    # sequentially) so they overlap and deterministically verify zero context cross-talk.
+    barrier = threading.Barrier(2, timeout=5.0)
     captured_by_req: dict[str, list[str]] = {}
     lock = threading.Lock()
 
     def _fake_fetch_history(*, location_id: str, days: int, **kwargs):
         active_id = get_request_id()
-        barrier.wait()
+        if location_id == AVAILABLE_LOCATIONS[0].id:
+            barrier.wait()
         active_id_after = get_request_id()
         assert active_id_after == active_id
         with lock:

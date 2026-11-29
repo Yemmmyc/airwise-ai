@@ -24,7 +24,9 @@ Data Integrity Rules:
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import math
+import threading
 import time
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
@@ -34,6 +36,10 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.logging_config import get_logger
+from app.core.open_meteo_gate import (
+    execute_open_meteo_get,
+    extract_safe_provider_reason,
+)
 from app.core.ttl_cache import SingleFlightTTLCache
 from app.schemas.air_quality import (
     AirQualityResponse,
@@ -130,6 +136,19 @@ class OpenMeteoUpstreamHttpError(OpenMeteoProviderError):
         )
 
 
+class OpenMeteoRateLimitError(OpenMeteoProviderError):
+    """Raised when Open-Meteo returns HTTP 429 Too Many Requests."""
+
+    def __init__(self, provider_reason: str | None = None) -> None:
+        reason_suffix = f" ({provider_reason})" if provider_reason else ""
+        super().__init__(
+            f"Open-Meteo Air Quality API rate limit exceeded (HTTP 429){reason_suffix}. "
+            "Live model data is temporarily unavailable; no demo values were substituted.",
+            error_code="provider_rate_limited",
+            status_code=429,
+        )
+
+
 class OpenMeteoValidationError(OpenMeteoProviderError):
     """Raised when the Open-Meteo payload is malformed or missing required structure."""
 
@@ -142,6 +161,11 @@ class OpenMeteoValidationError(OpenMeteoProviderError):
 
 
 _RESPONSE_CACHE: SingleFlightTTLCache[str, AirQualityResponse] = SingleFlightTTLCache()
+# Coordinates multi-city batch refreshes so simultaneous cold-cache requests for
+# Lagos, Abuja, Nairobi, and Accra join ONE upstream multi-coordinate request.
+# Strict global lock hierarchy:
+#   _BATCH_COORDINATION_LOCK -> key_lock (sorted by location.id) -> _UPSTREAM_LOCK / _meta_lock
+_BATCH_COORDINATION_LOCK = threading.Lock()
 
 
 def clear_open_meteo_cache() -> None:
@@ -648,6 +672,157 @@ def normalize_open_meteo_payload(
 
 def _mark_live_cache_hit(response: AirQualityResponse) -> AirQualityResponse:
     response.provenance.cache_hit = True
+    response.provenance.stale_fallback = False
+    response.provenance.fallback_reason = None
+    return response
+
+
+def _mark_live_stale_fallback(
+    response: AirQualityResponse,
+    reason: str,
+) -> AirQualityResponse:
+    """Mark an expired cached response as an explicit stale fallback while preserving timestamps."""
+    response.provenance.cache_hit = True
+    response.provenance.stale_fallback = True
+    response.provenance.fallback_reason = reason
+    return response
+
+
+def build_batch_query_params(
+    locations: list[LocationOption],
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Build Open-Meteo multi-coordinate query parameters for a batch of configured locations."""
+    cfg = settings or get_settings()
+    variables = ",".join(OPEN_METEO_VARIABLES)
+    return {
+        "latitude": ",".join(str(loc.latitude) for loc in locations),
+        "longitude": ",".join(str(loc.longitude) for loc in locations),
+        "current": variables,
+        "hourly": variables,
+        "domains": cfg.open_meteo_domains,
+        "timezone": ",".join(loc.timezone for loc in locations),
+        "forecast_days": 2,
+    }
+
+
+def _validate_batch_item_coordinates(
+    item: dict[str, Any],
+    location: LocationOption,
+    *,
+    tolerance_degrees: float = 1.0,
+) -> None:
+    """Verify returned grid coordinates match the expected city within CAMS Global grid tolerance."""
+    raw_lat = item.get("latitude")
+    raw_lon = item.get("longitude")
+    if (
+        raw_lat is None
+        or raw_lon is None
+        or isinstance(raw_lat, bool)
+        or isinstance(raw_lon, bool)
+    ):
+        raise OpenMeteoValidationError(
+            f"Batch item for '{location.id}' is missing valid latitude/longitude coordinates."
+        )
+    try:
+        returned_lat = float(raw_lat)
+        returned_lon = float(raw_lon)
+    except (TypeError, ValueError) as exc:
+        raise OpenMeteoValidationError(
+            f"Batch item for '{location.id}' has non-numeric coordinates."
+        ) from exc
+
+    if not (math.isfinite(returned_lat) and math.isfinite(returned_lon)):
+        raise OpenMeteoValidationError(
+            f"Batch item for '{location.id}' has non-finite coordinates."
+        )
+
+    if (
+        abs(returned_lat - location.latitude) > tolerance_degrees
+        or abs(returned_lon - location.longitude) > tolerance_degrees
+    ):
+        raise OpenMeteoValidationError(
+            f"Batch item coordinates ({returned_lat}, {returned_lon}) do not match "
+            f"expected location '{location.id}' ({location.latitude}, {location.longitude})."
+        )
+
+
+def _execute_live_http_request(
+    *,
+    params: dict[str, Any],
+    settings: Settings,
+    request_category: str,
+    location_id: str,
+    http_client: httpx.Client | None = None,
+) -> httpx.Response:
+    """Execute a gated Open-Meteo live GET request and translate transport/HTTP errors."""
+    timeout = httpx.Timeout(
+        connect=min(5.0, settings.open_meteo_timeout_seconds),
+        read=settings.open_meteo_timeout_seconds,
+        write=5.0,
+        pool=5.0,
+    )
+
+    try:
+        if http_client is not None:
+            response = execute_open_meteo_get(
+                http_client,
+                settings.open_meteo_base_url,
+                params,
+                request_category=request_category,
+                location_id=location_id,
+                settings=settings,
+                headers={"Accept": "application/json"},
+                timeout=timeout,
+            )
+        else:
+            with httpx.Client(timeout=timeout) as client:
+                response = execute_open_meteo_get(
+                    client,
+                    settings.open_meteo_base_url,
+                    params,
+                    request_category=request_category,
+                    location_id=location_id,
+                    settings=settings,
+                    headers={"Accept": "application/json"},
+                )
+    except httpx.TimeoutException as exc:
+        logger.warning(
+            "open_meteo_timeout location_id=%s timeout_s=%.1f",
+            location_id,
+            settings.open_meteo_timeout_seconds,
+        )
+        raise OpenMeteoTimeoutError(settings.open_meteo_timeout_seconds) from exc
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "open_meteo_http_error location_id=%s exc_type=%s",
+            location_id,
+            type(exc).__name__,
+        )
+        raise OpenMeteoUpstreamHttpError(
+            "Unable to reach Open-Meteo Air Quality API over HTTP."
+        ) from exc
+
+    if response.status_code == 429:
+        provider_reason = extract_safe_provider_reason(response)
+        logger.warning(
+            "open_meteo_upstream_rate_limited location_id=%s upstream_status=429 reason=%s",
+            location_id,
+            provider_reason or "none",
+        )
+        raise OpenMeteoRateLimitError(provider_reason=provider_reason)
+
+    if response.status_code != 200:
+        logger.warning(
+            "open_meteo_upstream_non_200 location_id=%s upstream_status=%d",
+            location_id,
+            response.status_code,
+        )
+        raise OpenMeteoUpstreamHttpError(
+            f"Open-Meteo returned HTTP {response.status_code}.",
+            upstream_status=response.status_code,
+        )
+
     return response
 
 
@@ -659,55 +834,13 @@ def _fetch_and_normalize_open_meteo(
 ) -> AirQualityResponse:
     """Perform the upstream Open-Meteo HTTP GET and normalize the validated payload."""
     params = build_query_params(location, settings)
-    timeout = httpx.Timeout(
-        connect=min(5.0, settings.open_meteo_timeout_seconds),
-        read=settings.open_meteo_timeout_seconds,
-        write=5.0,
-        pool=5.0,
+    response = _execute_live_http_request(
+        params=params,
+        settings=settings,
+        request_category="live",
+        location_id=location.id,
+        http_client=http_client,
     )
-
-    try:
-        if http_client is not None:
-            response = http_client.get(
-                settings.open_meteo_base_url,
-                params=params,
-                timeout=timeout,
-                headers={"Accept": "application/json"},
-            )
-        else:
-            with httpx.Client(timeout=timeout) as client:
-                response = client.get(
-                    settings.open_meteo_base_url,
-                    params=params,
-                    headers={"Accept": "application/json"},
-                )
-    except httpx.TimeoutException as exc:
-        logger.warning(
-            "open_meteo_timeout location_id=%s timeout_s=%.1f",
-            location.id,
-            settings.open_meteo_timeout_seconds,
-        )
-        raise OpenMeteoTimeoutError(settings.open_meteo_timeout_seconds) from exc
-    except httpx.HTTPError as exc:
-        logger.warning(
-            "open_meteo_http_error location_id=%s exc_type=%s",
-            location.id,
-            type(exc).__name__,
-        )
-        raise OpenMeteoUpstreamHttpError(
-            "Unable to reach Open-Meteo Air Quality API over HTTP."
-        ) from exc
-
-    if response.status_code != 200:
-        logger.warning(
-            "open_meteo_upstream_non_200 location_id=%s upstream_status=%d",
-            location.id,
-            response.status_code,
-        )
-        raise OpenMeteoUpstreamHttpError(
-            f"Open-Meteo returned HTTP {response.status_code}.",
-            upstream_status=response.status_code,
-        )
 
     try:
         raw_payload = response.json()
@@ -726,6 +859,105 @@ def _fetch_and_normalize_open_meteo(
     )
 
 
+def _try_stale_fallback(
+    location: LocationOption,
+    settings: Settings,
+    exc: OpenMeteoProviderError,
+) -> AirQualityResponse | None:
+    """Return a bounded stale cached response if available, else None."""
+    stale = _RESPONSE_CACHE.get_stale(
+        location.id,
+        settings.open_meteo_stale_max_age_seconds,
+    )
+    if stale is None:
+        return None
+    logger.warning(
+        "open_meteo_stale_cache_fallback location_id=%s error_code=%s "
+        "observation_time=%s retrieval_time=%s",
+        location.id,
+        exc.error_code,
+        stale.observation_time,
+        stale.retrieval_time,
+    )
+    return _mark_live_stale_fallback(stale, exc.message)
+
+
+def _fetch_single_city_locked(
+    location: LocationOption,
+    settings: Settings,
+    *,
+    ttl: int,
+    http_client: httpx.Client | None = None,
+) -> AirQualityResponse:
+    """Fetch one city under its per-key lock with double-check and stale fallback."""
+    with _RESPONSE_CACHE.key_lock(location.id):
+        cached = _RESPONSE_CACHE.get(location.id)
+        if cached is not None:
+            return _mark_live_cache_hit(cached)
+
+        try:
+            normalized = _fetch_and_normalize_open_meteo(
+                location,
+                settings,
+                http_client=http_client,
+            )
+        except OpenMeteoProviderError as exc:
+            stale = _try_stale_fallback(location, settings, exc)
+            if stale is not None:
+                return stale
+            raise
+
+        _RESPONSE_CACHE.set(location.id, normalized, ttl)
+        return normalized
+
+
+def _execute_and_validate_batch(
+    locations: list[LocationOption],
+    settings: Settings,
+    *,
+    http_client: httpx.Client | None = None,
+) -> dict[str, AirQualityResponse]:
+    """Execute one multi-coordinate Open-Meteo GET and atomically validate all city items."""
+    batch_location_label = ",".join(loc.id for loc in locations)
+    params = build_batch_query_params(locations, settings)
+    response = _execute_live_http_request(
+        params=params,
+        settings=settings,
+        request_category="live_batch",
+        location_id=batch_location_label,
+        http_client=http_client,
+    )
+    try:
+        raw_payload = response.json()
+    except ValueError as exc:
+        raise OpenMeteoValidationError("Batch response body was not valid JSON.") from exc
+
+    if not isinstance(raw_payload, list):
+        raise OpenMeteoValidationError(
+            "Multi-coordinate Open-Meteo batch response must be a JSON list."
+        )
+    if len(raw_payload) != len(locations):
+        raise OpenMeteoValidationError(
+            f"Multi-coordinate batch response length mismatch: expected {len(locations)} "
+            f"items, received {len(raw_payload)}."
+        )
+
+    normalized_batch: dict[str, AirQualityResponse] = {}
+    for loc, item in zip(locations, raw_payload):
+        if not isinstance(item, dict):
+            raise OpenMeteoValidationError(
+                f"Batch item for '{loc.id}' must be a JSON object."
+            )
+        _validate_batch_item_coordinates(item, loc)
+        normalized_batch[loc.id] = normalize_open_meteo_payload(
+            item,
+            location=loc,
+            settings=settings,
+            cache_hit=False,
+        )
+    return normalized_batch
+
+
 def fetch_open_meteo_air_quality(
     location_id: str = "lagos-ng",
     *,
@@ -736,8 +968,16 @@ def fetch_open_meteo_air_quality(
 
     - Reuses the single configured location registry (Lagos, Abuja, Nairobi, Accra).
     - Raises InvalidLocationError (404) if location_id is not recognized.
-    - Uses a thread-safe TTL cache with per-key single-flight deduplication for successful
-      responses only.
+    - On cold cache when `open_meteo_batch_warm_enabled` is True and multiple configured
+      cities are uncached, coordinates ONE multi-coordinate Open-Meteo batch refresh so
+      simultaneous cold requests for Lagos, Abuja, Nairobi, and Accra share a single
+      upstream call and populate each city's independent cache entry atomically.
+    - If a batch payload is malformed, incomplete, or coordinate-mismatched, rejects the
+      entire batch and performs a controlled single-city fallback for only the requested
+      location (never bursting 4 calls and never misassigning city data).
+    - On upstream rate limit (HTTP 429) or transient failure, serves a previously validated
+      expired cache entry within `open_meteo_stale_max_age_seconds` with explicit stale
+      provenance (`cache_hit=True`, `stale_fallback=True`), preserving original timestamps.
     - Never caches errors and never substitutes demo values.
     """
     location = get_location_by_id(location_id)
@@ -754,21 +994,268 @@ def fetch_open_meteo_air_quality(
             http_client=http_client,
         )
 
-    # Fast-path read without contending on per-key I/O locks.
+    # Fast-path read without contending on batch or per-key I/O locks.
     cached = _RESPONSE_CACHE.get(location.id)
     if cached is not None:
         return _mark_live_cache_hit(cached)
 
-    with _RESPONSE_CACHE.key_lock(location.id):
-        # Double-check after acquiring per-key lock to deduplicate concurrent cold misses.
+    if not settings.open_meteo_batch_warm_enabled or len(AVAILABLE_LOCATIONS) <= 1:
+        return _fetch_single_city_locked(
+            location,
+            settings,
+            ttl=ttl,
+            http_client=http_client,
+        )
+
+    # Coordinated multi-city batch refresh: simultaneous cold requests join ONE upstream call.
+    with _BATCH_COORDINATION_LOCK:
         cached = _RESPONSE_CACHE.get(location.id)
         if cached is not None:
             return _mark_live_cache_hit(cached)
 
-        normalized = _fetch_and_normalize_open_meteo(
-            location,
-            settings,
+        missing = [loc for loc in AVAILABLE_LOCATIONS if _RESPONSE_CACHE.get(loc.id) is None]
+        if len(missing) <= 1:
+            return _fetch_single_city_locked(
+                location,
+                settings,
+                ttl=ttl,
+                http_client=http_client,
+            )
+
+        lock_order = sorted(missing, key=lambda loc: loc.id)
+        with ExitStack() as stack:
+            for loc in lock_order:
+                stack.enter_context(_RESPONSE_CACHE.key_lock(loc.id))
+
+            cached = _RESPONSE_CACHE.get(location.id)
+            if cached is not None:
+                return _mark_live_cache_hit(cached)
+
+            still_missing = [
+                loc for loc in missing if _RESPONSE_CACHE.get(loc.id) is None
+            ]
+            if len(still_missing) <= 1:
+                try:
+                    normalized = _fetch_and_normalize_open_meteo(
+                        location,
+                        settings,
+                        http_client=http_client,
+                    )
+                except OpenMeteoProviderError as exc:
+                    stale = _try_stale_fallback(location, settings, exc)
+                    if stale is not None:
+                        return stale
+                    raise
+                _RESPONSE_CACHE.set(location.id, normalized, ttl)
+                return normalized
+
+            try:
+                normalized_batch = _execute_and_validate_batch(
+                    still_missing,
+                    settings,
+                    http_client=http_client,
+                )
+            except OpenMeteoValidationError as val_exc:
+                # Reject the entire malformed/mismatched batch (cache nothing) and perform
+                # a controlled single-city fallback for only the requested city.
+                logger.warning(
+                    "open_meteo_batch_validation_fallback location_id=%s reason=%s",
+                    location.id,
+                    val_exc.message,
+                )
+                try:
+                    normalized = _fetch_and_normalize_open_meteo(
+                        location,
+                        settings,
+                        http_client=http_client,
+                    )
+                except OpenMeteoProviderError as single_exc:
+                    stale = _try_stale_fallback(location, settings, single_exc)
+                    if stale is not None:
+                        return stale
+                    raise
+                _RESPONSE_CACHE.set(location.id, normalized, ttl)
+                return normalized
+            except OpenMeteoProviderError as exc:
+                # Do NOT amplify 429/5xx/timeout errors with extra upstream requests.
+                stale = _try_stale_fallback(location, settings, exc)
+                if stale is not None:
+                    return stale
+                raise
+
+            for loc in still_missing:
+                _RESPONSE_CACHE.set(loc.id, normalized_batch[loc.id], ttl)
+            return normalized_batch[location.id]
+
+
+def fetch_open_meteo_air_quality_batch(
+    location_ids: list[str] | None = None,
+    *,
+    http_client: httpx.Client | None = None,
+    use_cache: bool = True,
+) -> dict[str, AirQualityResponse]:
+    """Fetch live Open-Meteo air quality data for multiple configured cities in ONE upstream call.
+
+    - Validates every requested location_id before making any upstream request.
+    - Serves warm cache hits immediately without redundant upstream requests.
+    - Strictly validates batch response list length, item structure, and returned grid
+      coordinates against each requested city so city data can never be misassigned.
+    - Caches each validated city independently under its own location_id.
+    - Falls back to bounded stale cache entries if the upstream batch call fails and
+      every missing city has a valid stale entry; otherwise raises the provider error.
+    """
+    requested_ids = location_ids if location_ids is not None else [loc.id for loc in AVAILABLE_LOCATIONS]
+    if not requested_ids:
+        return {}
+
+    ordered_locations: list[LocationOption] = []
+    seen: set[str] = set()
+    for loc_id in requested_ids:
+        if loc_id in seen:
+            continue
+        loc = get_location_by_id(loc_id)
+        if loc is None:
+            raise InvalidLocationError(loc_id)
+        seen.add(loc_id)
+        ordered_locations.append(loc)
+
+    settings = get_settings()
+    ttl = settings.open_meteo_cache_ttl_seconds
+    cache_enabled = use_cache and ttl > 0
+
+    results: dict[str, AirQualityResponse] = {}
+    missing: list[LocationOption] = []
+
+    if cache_enabled:
+        for loc in ordered_locations:
+            cached = _RESPONSE_CACHE.get(loc.id)
+            if cached is not None:
+                results[loc.id] = _mark_live_cache_hit(cached)
+            else:
+                missing.append(loc)
+    else:
+        missing = list(ordered_locations)
+
+    if not missing:
+        return {loc.id: results[loc.id] for loc in ordered_locations}
+
+    if len(missing) == 1:
+        only_loc = missing[0]
+        results[only_loc.id] = fetch_open_meteo_air_quality(
+            only_loc.id,
             http_client=http_client,
+            use_cache=use_cache,
         )
-        _RESPONSE_CACHE.set(location.id, normalized, ttl)
-        return normalized
+        return {loc.id: results[loc.id] for loc in ordered_locations}
+
+    # Acquire _BATCH_COORDINATION_LOCK before sorted per-key locks to prevent deadlocks
+    # and deduplicate concurrent batch + single-city cold refreshes.
+    lock_order = sorted(missing, key=lambda loc: loc.id)
+    with ExitStack() as stack:
+        if cache_enabled:
+            stack.enter_context(_BATCH_COORDINATION_LOCK)
+            for loc in lock_order:
+                stack.enter_context(_RESPONSE_CACHE.key_lock(loc.id))
+
+        still_missing: list[LocationOption] = []
+        for loc in missing:
+            if cache_enabled:
+                cached = _RESPONSE_CACHE.get(loc.id)
+                if cached is not None:
+                    results[loc.id] = _mark_live_cache_hit(cached)
+                    continue
+            still_missing.append(loc)
+
+        if not still_missing:
+            return {loc.id: results[loc.id] for loc in ordered_locations}
+
+        if len(still_missing) == 1:
+            only_loc = still_missing[0]
+            try:
+                normalized = _fetch_and_normalize_open_meteo(
+                    only_loc,
+                    settings,
+                    http_client=http_client,
+                )
+            except OpenMeteoProviderError as exc:
+                if cache_enabled:
+                    stale = _RESPONSE_CACHE.get_stale(
+                        only_loc.id,
+                        settings.open_meteo_stale_max_age_seconds,
+                    )
+                    if stale is not None:
+                        results[only_loc.id] = _mark_live_stale_fallback(stale, exc.message)
+                        return {loc.id: results[loc.id] for loc in ordered_locations}
+                raise
+            if cache_enabled:
+                _RESPONSE_CACHE.set(only_loc.id, normalized, ttl)
+            results[only_loc.id] = normalized
+            return {loc.id: results[loc.id] for loc in ordered_locations}
+
+        batch_location_label = ",".join(loc.id for loc in still_missing)
+        params = build_batch_query_params(still_missing, settings)
+
+        try:
+            response = _execute_live_http_request(
+                params=params,
+                settings=settings,
+                request_category="live_batch",
+                location_id=batch_location_label,
+                http_client=http_client,
+            )
+            try:
+                raw_payload = response.json()
+            except ValueError as exc:
+                raise OpenMeteoValidationError("Batch response body was not valid JSON.") from exc
+
+            if not isinstance(raw_payload, list):
+                raise OpenMeteoValidationError(
+                    "Multi-coordinate Open-Meteo batch response must be a JSON list."
+                )
+            if len(raw_payload) != len(still_missing):
+                raise OpenMeteoValidationError(
+                    f"Multi-coordinate batch response length mismatch: expected {len(still_missing)} "
+                    f"items, received {len(raw_payload)}."
+                )
+
+            # Validate and normalize ALL items before writing any to cache (atomic validation).
+            normalized_batch: dict[str, AirQualityResponse] = {}
+            for loc, item in zip(still_missing, raw_payload):
+                if not isinstance(item, dict):
+                    raise OpenMeteoValidationError(
+                        f"Batch item for '{loc.id}' must be a JSON object."
+                    )
+                _validate_batch_item_coordinates(item, loc)
+                normalized_batch[loc.id] = normalize_open_meteo_payload(
+                    item,
+                    location=loc,
+                    settings=settings,
+                    cache_hit=False,
+                )
+        except OpenMeteoProviderError as exc:
+            if cache_enabled:
+                stale_map: dict[str, AirQualityResponse] = {}
+                for loc in still_missing:
+                    stale = _RESPONSE_CACHE.get_stale(
+                        loc.id,
+                        settings.open_meteo_stale_max_age_seconds,
+                    )
+                    if stale is not None:
+                        stale_map[loc.id] = _mark_live_stale_fallback(stale, exc.message)
+                if len(stale_map) == len(still_missing):
+                    logger.warning(
+                        "open_meteo_batch_stale_cache_fallback locations=%s error_code=%s",
+                        batch_location_label,
+                        exc.error_code,
+                    )
+                    results.update(stale_map)
+                    return {loc.id: results[loc.id] for loc in ordered_locations}
+            raise
+
+        for loc in still_missing:
+            normalized = normalized_batch[loc.id]
+            if cache_enabled:
+                _RESPONSE_CACHE.set(loc.id, normalized, ttl)
+            results[loc.id] = normalized
+
+    return {loc.id: results[loc.id] for loc in ordered_locations}

@@ -597,7 +597,9 @@ export default function PredictiveIntelligenceSection({
                 <div className="rounded-lg bg-theme-card border border-theme-border p-2.5">
                   <div className="text-[10px] uppercase">Source Cache</div>
                   <div className="text-sm font-bold text-theme-text">
-                    {intelligence.data_quality.cache_hit ? "300s Live Cache Hit" : "Fresh Upstream Fetch"}
+                    {intelligence.data_quality.cache_hit
+                      ? "Cached Response (Default live cache TTL: 30 minutes)"
+                      : "Fresh Upstream Fetch (Default live cache TTL: 30 minutes)"}
                   </div>
                 </div>
                 <div className="rounded-lg bg-theme-card border border-theme-border p-2.5">

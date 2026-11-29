@@ -40,7 +40,9 @@ from app.services.demo_data import AVAILABLE_LOCATIONS, get_location_by_id
 from app.services.open_meteo import (
     InvalidLocationError,
     OpenMeteoProviderError,
+    OpenMeteoValidationError,
     fetch_open_meteo_air_quality,
+    fetch_open_meteo_air_quality_batch,
 )
 
 
@@ -215,7 +217,11 @@ def _build_verified_snapshot(
     return VerifiedCitySnapshot(
         location=aq.location,
         data_status="available",
-        data_label=aq.data_label,
+        data_label=(
+            "STALE CACHED — PREVIOUSLY RETRIEVED MODEL ESTIMATE"
+            if aq.provenance.stale_fallback
+            else aq.data_label
+        ),
         observation_time=aq.observation_time,
         retrieval_time=aq.retrieval_time,
         timezone=aq.timezone,
@@ -224,6 +230,9 @@ def _build_verified_snapshot(
         pollutants=pollutants,
         forecast_summary=_summarize_forecast(aq),
         missing_fields=missing_fields,
+        cache_hit=aq.provenance.cache_hit,
+        stale_fallback=aq.provenance.stale_fallback,
+        fallback_reason=aq.provenance.fallback_reason,
     )
 
 
@@ -264,7 +273,14 @@ def _build_system_instruction() -> str:
         "open burning, vehicle idling, or cooking-smoke buildup), explicitly distinguish general precautionary "
         "guidance from location-specific, data-grounded recommendations. NEVER promise numerical emission "
         "reductions or impact percentages, and NEVER present general indoor guidance as measured indoor AQI.\n"
-        "7. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching this exact schema (no markdown fences):\n"
+        "7. STALE / CACHED DATA HONESTY: Inspect `stale_fallback`, `cache_hit`, and `fallback_reason` on "
+        "`model_provenance`, `selected_location`, and EVERY city entry in `all_configured_cities`. "
+        "Whenever ANY city has `stale_fallback` set to true, explicitly disclose for that specific city that "
+        "the upstream provider is temporarily unavailable and its values are previously retrieved cached model "
+        "estimates from that city's cited `observation_time` and `retrieval_time`. Do not let one city's "
+        "freshness status overwrite another city's status, and NEVER describe stale or cached readings as "
+        "newly measured or freshly retrieved.\n"
+        "8. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching this exact schema (no markdown fences):\n"
         "{\n"
         '  "verified_data_summary": "Factual summary citing exact verified model values, units, and timestamps (or unavailability).",\n'
         '  "forecast_context": "Factual summary of future forecast hours (> observation_time) or explicit statement if no forecast hours are available.",\n'
@@ -292,6 +308,9 @@ def _build_user_prompt(
             "source_temporal_resolution": "3-hourly underlying atmospheric model output",
             "api_timestamp_interval": "1-hourly interpolated API timestamps (not independent hourly physical sensor measurements)",
             "is_physical_station_measurement": False,
+            "cache_hit": primary_aq.provenance.cache_hit if primary_aq is not None else False,
+            "stale_fallback": primary_aq.provenance.stale_fallback if primary_aq is not None else False,
+            "fallback_reason": primary_aq.provenance.fallback_reason if primary_aq is not None else None,
         },
     }
 
@@ -488,18 +507,45 @@ def ask_airwise_assistant(
         )
         raise GeminiNotConfiguredError()
 
-    primary_aq, primary_snapshot = _fetch_verified_city_data(
-        location, http_client=http_client
-    )
-
+    primary_aq: AirQualityResponse | None = None
+    primary_snapshot: VerifiedCitySnapshot
     city_comparisons: list[VerifiedCitySnapshot] = []
+
     if request.mode == "city_comparison":
-        for loc in AVAILABLE_LOCATIONS:
-            if loc.id == location.id:
-                city_comparisons.append(primary_snapshot)
-            else:
-                _, snap = _fetch_verified_city_data(loc, http_client=http_client)
+        # Reuse the shared validated multi-coordinate batch mechanism so a cold comparison
+        # issues ONE upstream Open-Meteo call instead of four separate city requests.
+        try:
+            batch_results = fetch_open_meteo_air_quality_batch(
+                [loc.id for loc in AVAILABLE_LOCATIONS],
+                http_client=http_client,
+            )
+            for loc in AVAILABLE_LOCATIONS:
+                aq_item = batch_results.get(loc.id)
+                snap = _build_verified_snapshot(loc, aq_item)
                 city_comparisons.append(snap)
+                if loc.id == location.id:
+                    primary_aq = aq_item
+                    primary_snapshot = snap
+        except OpenMeteoValidationError:
+            # Malformed/mismatched batch rejected: controlled sequential fallback per city.
+            for loc in AVAILABLE_LOCATIONS:
+                aq_item, snap = _fetch_verified_city_data(loc, http_client=http_client)
+                city_comparisons.append(snap)
+                if loc.id == location.id:
+                    primary_aq = aq_item
+                    primary_snapshot = snap
+        except OpenMeteoProviderError as exc:
+            # Do not amplify upstream 429/5xx/timeout outages into 4 extra calls.
+            for loc in AVAILABLE_LOCATIONS:
+                snap = _build_verified_snapshot(loc, None, error_notice=exc.message)
+                city_comparisons.append(snap)
+                if loc.id == location.id:
+                    primary_aq = None
+                    primary_snapshot = snap
+    else:
+        primary_aq, primary_snapshot = _fetch_verified_city_data(
+            location, http_client=http_client
+        )
 
     system_instruction = _build_system_instruction()
     user_prompt = _build_user_prompt(

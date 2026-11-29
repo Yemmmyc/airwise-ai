@@ -265,7 +265,15 @@ class DataProvenance(BaseModel):
     )
     cache_hit: bool = Field(
         default=False,
-        description="True if served from the short-lived in-memory provider response cache",
+        description="True if served from the in-memory provider response cache",
+    )
+    stale_fallback: bool = Field(
+        default=False,
+        description="True if an expired but previously validated cached response was served during an upstream outage or rate limit",
+    )
+    fallback_reason: str | None = Field(
+        default=None,
+        description="Safe diagnostic reason explaining why a stale cached response was served, or None for fresh/regular cache hits",
     )
     provider_latitude: float | None = Field(
         default=None,

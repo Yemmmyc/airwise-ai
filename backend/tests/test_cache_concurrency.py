@@ -7,6 +7,7 @@ and joins all worker threads cleanly.
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,10 @@ from app.services.open_meteo_history import (
 
 
 @pytest.fixture(autouse=True)
-def _reset_caches() -> None:
+def _reset_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    # This module tests single-key cache concurrency & TTL mechanics with single-city mocks.
+    single_city_settings = Settings(open_meteo_batch_warm_enabled=False)
+    monkeypatch.setattr("app.services.open_meteo.get_settings", lambda: single_city_settings)
     clear_open_meteo_cache()
     clear_history_cache()
     yield
@@ -232,21 +236,32 @@ def test_same_key_historical_cold_cache_deduplicates_concurrent_requests(
     assert origins.count("historical_cache") == worker_count - 1
 
 
-def test_different_keys_fetch_concurrently_without_blocking_each_other() -> None:
-    # A Barrier(2) INSIDE the mock HTTP handler succeeds ONLY if both cities
-    # execute upstream fetches concurrently (would deadlock under a global lock).
-    both_in_flight = threading.Barrier(2, timeout=5.0)
+def test_different_keys_remain_independent_while_upstream_gate_serializes_calls() -> None:
+    # Outbound Open-Meteo requests are intentionally serialized by the process-wide
+    # upstream concurrency gate (max 1 active call) to prevent HTTP 429 bursts, while
+    # each city's cache key remains independent (warm hits never block other cities).
+    state_lock = threading.Lock()
+    active_calls = 0
+    max_active_calls = 0
     http_client = MagicMock(spec=httpx.Client)
 
     def _fake_get(*args: Any, params: dict[str, Any] | None = None, **kwargs: Any) -> MagicMock:
-        both_in_flight.wait()
-        is_nairobi = params is not None and float(params.get("latitude", 0)) < 0
-        return _mock_response(
-            _live_payload(
-                us_aqi=42 if is_nairobi else 78,
-                tz="Africa/Nairobi" if is_nairobi else "Africa/Lagos",
+        nonlocal active_calls, max_active_calls
+        with state_lock:
+            active_calls += 1
+            max_active_calls = max(max_active_calls, active_calls)
+        try:
+            time.sleep(0.02)
+            is_nairobi = params is not None and float(params.get("latitude", 0)) < 0
+            return _mock_response(
+                _live_payload(
+                    us_aqi=42 if is_nairobi else 78,
+                    tz="Africa/Nairobi" if is_nairobi else "Africa/Lagos",
+                )
             )
-        )
+        finally:
+            with state_lock:
+                active_calls -= 1
 
     http_client.get.side_effect = _fake_get
     results: dict[str, Any] = {}
@@ -267,6 +282,7 @@ def test_different_keys_fetch_concurrently_without_blocking_each_other() -> None
 
     assert not t1.is_alive() and not t2.is_alive()
     assert not errors
+    assert max_active_calls == 1
     assert results["lagos-ng"].aqi.value == 78
     assert results["nairobi-ke"].aqi.value == 42
     assert http_client.get.call_count == 2
@@ -286,15 +302,15 @@ def test_ttl_expiry_triggers_expected_refresh(monkeypatch: pytest.MonkeyPatch) -
     assert r1.aqi.value == 70
     assert r1.provenance.cache_hit is False
 
-    # Still within 300s TTL
-    clock["now"] = 1200.0
+    # Still within default 1800s TTL
+    clock["now"] = 2700.0
     r2 = fetch_open_meteo_air_quality("lagos-ng", http_client=http_client)
     assert r2.aqi.value == 70
     assert r2.provenance.cache_hit is True
     assert http_client.get.call_count == 1
 
-    # Advance past 300s TTL -> must refresh
-    clock["now"] = 1301.0
+    # Advance past 1800s TTL -> must refresh
+    clock["now"] = 2801.0
     r3 = fetch_open_meteo_air_quality("lagos-ng", http_client=http_client)
     assert r3.aqi.value == 95
     assert r3.provenance.cache_hit is False

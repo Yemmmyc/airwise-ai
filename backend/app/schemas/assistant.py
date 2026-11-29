@@ -91,6 +91,18 @@ class VerifiedCitySnapshot(BaseModel):
     forecast_summary: VerifiedForecastSummary | None = None
     missing_fields: list[str] = Field(default_factory=list)
     error_notice: str | None = None
+    cache_hit: bool = Field(
+        default=False,
+        description="True if this city snapshot was served from the in-memory provider cache",
+    )
+    stale_fallback: bool = Field(
+        default=False,
+        description="True if this city snapshot is an expired stale cached fallback served during an upstream outage",
+    )
+    fallback_reason: str | None = Field(
+        default=None,
+        description="Safe diagnostic reason if this city snapshot is a stale fallback, else None",
+    )
 
 
 class StructuredAssistantSections(BaseModel):

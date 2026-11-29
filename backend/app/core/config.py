@@ -20,10 +20,16 @@ class Settings(BaseSettings):
     open_meteo_base_url: str = "https://air-quality-api.open-meteo.com/v1/air-quality"
     open_meteo_domains: str = "cams_global"
     open_meteo_timeout_seconds: float = 8.0
-    open_meteo_cache_ttl_seconds: int = 300
+    open_meteo_cache_ttl_seconds: int = 1800
+    open_meteo_stale_max_age_seconds: int = 10800
+    open_meteo_min_request_interval_ms: int = 200
+    open_meteo_max_retries: int = 2
+    open_meteo_retry_base_delay_seconds: float = 0.5
+    open_meteo_retry_max_delay_seconds: float = 4.0
+    open_meteo_batch_warm_enabled: bool = True
     open_meteo_forecast_hours: int = 24
 
-    # Historical Air Quality Engine settings (separate from live 300s cache)
+    # Historical Air Quality Engine settings (separate from live cache)
     history_db_path: str = "data/airwise_history.db"
     history_cache_ttl_seconds: int = 1200
     history_refresh_max_age_seconds: int = 21600

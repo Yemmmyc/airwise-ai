@@ -53,12 +53,17 @@ interface DisplayPollutantCard {
   sourceHint: string;
   originBadge:
     | "Live Model"
-    | "Cached Model"
+    | "Stale Cached"
     | "Demo Sample"
     | "Loading"
     | "Demo Excluded"
     | "Data Unavailable";
 }
+
+type ProvenanceWithStale = AirQualityResponse["provenance"] & {
+  stale_fallback?: boolean;
+  fallback_reason?: string | null;
+};
 
 const POLLUTANT_REFERENCE_METADATA: Record<
   "PM2.5" | "PM10" | "NO2" | "O3" | "SO2",
@@ -278,9 +283,19 @@ export default function DashboardClient() {
 
     if (liveResult.status === "fulfilled") {
       const livePayload = liveResult.value;
+      const prov = livePayload.provenance as ProvenanceWithStale;
       lastKnownByLocationRef.current[locationId] = livePayload;
       setLiveAirQuality(livePayload);
-      setViewMode("live-model");
+      if (prov.stale_fallback === true) {
+        setErrorMessage(
+          prov.fallback_reason ??
+            "Upstream Open-Meteo provider is temporarily unavailable; displaying previously retrieved cached data."
+        );
+        setViewMode("stale-cached");
+      } else {
+        setErrorMessage(null);
+        setViewMode("live-model");
+      }
     } else {
       if (isRequestCanceledError(liveResult.reason)) {
         return;
@@ -370,7 +385,7 @@ export default function DashboardClient() {
   const pollutantCards: DisplayPollutantCard[] = React.useMemo(() => {
     if (isLiveOrCached && liveAirQuality) {
       const originBadge =
-        viewMode === "stale-cached" ? "Cached Model" : "Live Model";
+        viewMode === "stale-cached" ? "Stale Cached" : "Live Model";
       const items: PollutantMeasurement[] = [
         liveAirQuality.pm2_5,
         liveAirQuality.pm10,
@@ -643,7 +658,7 @@ export default function DashboardClient() {
             {viewMode === "stale-cached" && (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-400/40 px-2.5 py-0.5 font-semibold text-amber-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
-                CACHED / STALE
+                STALE CACHED
               </span>
             )}
             {viewMode === "demo-fallback" && (
@@ -730,13 +745,13 @@ export default function DashboardClient() {
               {viewMode === "stale-cached" && liveAirQuality && (
                 <>
                   <span className="inline-flex self-start sm:self-auto max-w-full sm:shrink-0 items-center rounded-md bg-amber-500/20 border border-amber-400/50 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wide text-amber-300">
-                    CACHED / STALE — {liveAirQuality.data_label}
+                    STALE CACHED
                   </span>
                   <p className="min-w-0 text-xs sm:text-sm font-medium text-theme-text">
-                    Showing last verified model response from{" "}
-                    {liveAirQuality.retrieval_time} —{" "}
+                    Provider temporarily unavailable — showing previously retrieved model data from{" "}
+                    {liveAirQuality.observation_time} (retrieved {liveAirQuality.retrieval_time}).{" "}
                     <span className="font-normal text-theme-muted">
-                      Live refresh failed ({errorMessage}). No demo values were substituted.
+                      {errorMessage ? `${errorMessage} ` : ""}No demo values were substituted.
                     </span>
                   </p>
                 </>
@@ -821,8 +836,10 @@ export default function DashboardClient() {
                 <span>Urban Environmental Intelligence</span>
                 <span aria-hidden="true">•</span>
                 <span>
-                  {isLiveOrCached
+                  {viewMode === "live-model" && liveAirQuality
                     ? "LIVE PROVIDER DATA — MODEL-BASED ESTIMATE"
+                    : viewMode === "stale-cached" && liveAirQuality
+                    ? "STALE CACHED — PREVIOUSLY RETRIEVED MODEL ESTIMATE"
                     : isDemoMode
                     ? "DEMO DATA FALLBACK MODE"
                     : viewMode === "loading"
@@ -951,19 +968,21 @@ export default function DashboardClient() {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded bg-amber-500/20 border border-amber-400/50 px-2 py-0.5 text-xs font-bold uppercase text-amber-300">
-                      Cached / Stale Live Model Response
+                      STALE CACHED
                     </span>
                     <h2 className="text-sm font-bold text-theme-text">
-                      Refresh Failed — Preserving Last Verified Model Estimate for{" "}
+                      Provider Temporarily Unavailable — Showing Previously Retrieved Model Data for{" "}
                       {liveAirQuality.location.display_name}
                     </h2>
                   </div>
                   <p className="text-xs sm:text-sm text-theme-muted">
-                    Error: {errorMessage}. Showing cached model observation from{" "}
+                    {errorMessage ? `${errorMessage} ` : ""}Showing previously retrieved model
+                    observation from{" "}
                     <strong className="text-theme-text">
                       {liveAirQuality.observation_time}
                     </strong>{" "}
-                    (retrieved at {liveAirQuality.retrieval_time}). Demo values were not mixed.
+                    (retrieved at {liveAirQuality.retrieval_time}). These readings are cached, not
+                    newly measured, and demo values were not mixed.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -1077,9 +1096,15 @@ export default function DashboardClient() {
               <div className="flex flex-wrap items-center gap-2">
                 {isLiveOrCached && liveAirQuality && (
                   <>
-                    <span className="rounded-full bg-emerald-500/15 border border-emerald-400/40 px-3 py-1 text-xs font-bold text-emerald-300">
+                    <span
+                      className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                        viewMode === "stale-cached"
+                          ? "bg-amber-500/15 border-amber-400/40 text-amber-300"
+                          : "bg-emerald-500/15 border-emerald-400/40 text-emerald-300"
+                      }`}
+                    >
                       {viewMode === "stale-cached"
-                        ? "CACHED / STALE — LIVE PROVIDER DATA"
+                        ? "STALE CACHED"
                         : liveAirQuality.data_label}
                     </span>
                     <span className="rounded-full bg-theme-card border border-theme-border px-3 py-1 text-xs font-medium text-theme-muted">
@@ -1113,8 +1138,14 @@ export default function DashboardClient() {
                       : "US EPA AQI"}
                   </span>
                   {isLiveOrCached && (
-                    <span className="rounded bg-emerald-500/15 border border-emerald-400/40 px-2 py-0.5 text-[11px] font-bold uppercase text-emerald-300">
-                      {viewMode === "stale-cached" ? "Cached Model" : "Current Model"}
+                    <span
+                      className={`rounded border px-2 py-0.5 text-[11px] font-bold uppercase ${
+                        viewMode === "stale-cached"
+                          ? "bg-amber-500/15 border-amber-400/40 text-amber-300"
+                          : "bg-emerald-500/15 border-emerald-400/40 text-emerald-300"
+                      }`}
+                    >
+                      {viewMode === "stale-cached" ? "STALE CACHED" : "Current Model"}
                     </span>
                   )}
                   {isDemoMode && (
@@ -1411,7 +1442,7 @@ export default function DashboardClient() {
                         className={`ml-auto text-[10px] font-bold uppercase rounded px-1.5 py-0.5 border ${
                           pollutant.originBadge === "Live Model"
                             ? "text-emerald-300 bg-emerald-500/15 border-emerald-400/35"
-                            : pollutant.originBadge === "Cached Model"
+                            : pollutant.originBadge === "Stale Cached"
                             ? "text-amber-300 bg-amber-500/15 border-amber-400/35"
                             : pollutant.originBadge === "Demo Sample" ||
                               pollutant.originBadge === "Demo Excluded"

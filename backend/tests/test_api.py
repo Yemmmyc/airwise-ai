@@ -230,16 +230,22 @@ def test_cors_restricts_to_allowed_frontend_origin() -> None:
 
 def test_air_quality_successful_provider_response(monkeypatch: pytest.MonkeyPatch) -> None:
     """1. Verify successful Open-Meteo response parsing, structure, and current vs hourly separation."""
-    mock_payload = _build_mock_open_meteo_payload(
-        current_time="2026-11-18T21:00",
-        us_aqi=93,
-        pm2_5=31.6,
-        pm10=64.2,
-        nitrogen_dioxide=18.4,
-        ozone=52.1,
-        sulphur_dioxide=7.3,
-    )
-    mock_get = _mock_httpx_client_get(monkeypatch, status_code=200, json_payload=mock_payload)
+    batch_payload = [
+        _build_mock_open_meteo_payload(
+            latitude=loc.latitude,
+            longitude=loc.longitude,
+            timezone_str=loc.timezone,
+            current_time="2026-11-18T21:00",
+            us_aqi=93 if loc.id == "lagos-ng" else 55,
+            pm2_5=31.6 if loc.id == "lagos-ng" else 14.0,
+            pm10=64.2 if loc.id == "lagos-ng" else 28.0,
+            nitrogen_dioxide=18.4 if loc.id == "lagos-ng" else 10.0,
+            ozone=52.1 if loc.id == "lagos-ng" else 40.0,
+            sulphur_dioxide=7.3 if loc.id == "lagos-ng" else 4.0,
+        )
+        for loc in AVAILABLE_LOCATIONS
+    ]
+    mock_get = _mock_httpx_client_get(monkeypatch, status_code=200, json_payload=batch_payload)
 
     response = client.get("/api/v1/air-quality?location_id=lagos-ng")
     assert response.status_code == 200
@@ -455,8 +461,15 @@ def test_air_quality_provenance_and_model_data_disclaimer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """9. Verify response includes explicit model-based estimate label and never claims roadside station data."""
-    mock_payload = _build_mock_open_meteo_payload()
-    mock_get = _mock_httpx_client_get(monkeypatch, status_code=200, json_payload=mock_payload)
+    batch_payload = [
+        _build_mock_open_meteo_payload(
+            latitude=loc.latitude,
+            longitude=loc.longitude,
+            timezone_str=loc.timezone,
+        )
+        for loc in AVAILABLE_LOCATIONS
+    ]
+    mock_get = _mock_httpx_client_get(monkeypatch, status_code=200, json_payload=batch_payload)
 
     first_res = client.get("/api/v1/air-quality?location_id=lagos-ng")
     assert first_res.status_code == 200

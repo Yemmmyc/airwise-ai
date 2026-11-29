@@ -220,7 +220,11 @@ def test_routes_reuse_shared_http_client_without_closing_it() -> None:
     assert shared.is_closed is True
 
 
-def test_assistant_grounding_reuses_injected_http_client_without_closing() -> None:
+def test_assistant_grounding_reuses_injected_http_client_without_closing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    single_city_settings = Settings(open_meteo_batch_warm_enabled=False)
+    monkeypatch.setattr("app.services.open_meteo.get_settings", lambda: single_city_settings)
     live_payload = _build_live_payload()
     mock_http = MagicMock(spec=httpx.Client)
     mock_res = MagicMock()
@@ -257,6 +261,8 @@ def test_assistant_grounding_reuses_injected_http_client_without_closing() -> No
 def test_direct_service_calls_without_injected_client_still_use_per_call_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    single_city_settings = Settings(open_meteo_batch_warm_enabled=False)
+    monkeypatch.setattr("app.services.open_meteo.get_settings", lambda: single_city_settings)
     live_payload = _build_live_payload()
     history_payload = _build_history_payload()
     created_clients = {"count": 0}

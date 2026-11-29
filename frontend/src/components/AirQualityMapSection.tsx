@@ -26,6 +26,22 @@ interface AirQualityMapSectionProps {
   latestSelectedCityData: AirQualityResponse | null;
 }
 
+type ProvenanceWithStale = AirQualityResponse["provenance"] & {
+  stale_fallback?: boolean;
+  fallback_reason?: string | null;
+};
+
+function isStaleFallbackPayload(payload: AirQualityResponse): boolean {
+  return (payload.provenance as ProvenanceWithStale).stale_fallback === true;
+}
+
+function getStaleFallbackReason(payload: AirQualityResponse): string {
+  return (
+    (payload.provenance as ProvenanceWithStale).fallback_reason ??
+    "Provider temporarily unavailable; displaying previously retrieved cached data."
+  );
+}
+
 function getBandBadgeStyle(band: AqiBand | null): string {
   switch (band) {
     case "Good":
@@ -94,13 +110,23 @@ export default function AirQualityMapSection({
       FALLBACK_LOCATIONS.forEach((loc, idx) => {
         const res = results[idx];
         if (res.status === "fulfilled") {
-          lastKnownMapRef.current[loc.id] = res.value.data;
-          next[loc.id] = {
-            location: loc,
-            status: "live-model",
-            data: res.value.data,
-            errorMessage: null,
-          };
+          const payload = res.value.data;
+          lastKnownMapRef.current[loc.id] = payload;
+          if (isStaleFallbackPayload(payload)) {
+            next[loc.id] = {
+              location: loc,
+              status: "stale-cached",
+              data: payload,
+              errorMessage: getStaleFallbackReason(payload),
+            };
+          } else {
+            next[loc.id] = {
+              location: loc,
+              status: "live-model",
+              data: payload,
+              errorMessage: null,
+            };
+          }
         } else {
           if (isRequestCanceledError(res.reason)) return;
           const errMsg =
@@ -140,10 +166,11 @@ export default function AirQualityMapSection({
     };
   }, [fetchAllCities]);
 
-  // Synchronize whenever the main dashboard loads fresh verified data for the selected city
+  // Synchronize whenever the main dashboard loads data for the selected city, preserving stale provenance
   useEffect(() => {
     if (!latestSelectedCityData) return;
     const locId = latestSelectedCityData.location.id;
+    const stale = isStaleFallbackPayload(latestSelectedCityData);
     lastKnownMapRef.current[locId] = latestSelectedCityData;
     setCityStates((prev) => {
       const existing = prev[locId];
@@ -152,9 +179,9 @@ export default function AirQualityMapSection({
         ...prev,
         [locId]: {
           location: latestSelectedCityData.location,
-          status: "live-model",
+          status: stale ? "stale-cached" : "live-model",
           data: latestSelectedCityData,
-          errorMessage: null,
+          errorMessage: stale ? getStaleFallbackReason(latestSelectedCityData) : null,
         },
       };
     });
@@ -182,6 +209,21 @@ export default function AirQualityMapSection({
   const hasAnyError = orderedCityList.some(
     (c) => c.status === "unavailable" || c.status === "stale-cached"
   );
+  const liveCount = orderedCityList.filter((c) => c.status === "live-model").length;
+  const staleCount = orderedCityList.filter((c) => c.status === "stale-cached").length;
+  const unavailableCount = orderedCityList.filter((c) => c.status === "unavailable").length;
+  const loadingCount = orderedCityList.filter((c) => c.status === "loading").length;
+  const mapFreshnessLabel = isDashboardDemoMode
+    ? "DEMO MODE"
+    : loadingCount === orderedCityList.length
+    ? "LOADING"
+    : liveCount === orderedCityList.length
+    ? "LIVE MODEL"
+    : staleCount === orderedCityList.length
+    ? "STALE CACHED"
+    : unavailableCount === orderedCityList.length
+    ? "DATA UNAVAILABLE"
+    : "MIXED FRESHNESS";
 
   return (
     <section
@@ -198,6 +240,18 @@ export default function AirQualityMapSection({
             </span>
             <span className="rounded bg-theme-secondary border border-theme-border px-2.5 py-0.5 text-xs font-medium text-theme-muted">
               4 Configured Cities • No GPS / Location Permissions Requested
+            </span>
+            <span
+              data-testid="map-freshness-badge"
+              className={`rounded border px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider ${
+                mapFreshnessLabel === "LIVE MODEL"
+                  ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-300"
+                  : mapFreshnessLabel === "DATA UNAVAILABLE"
+                  ? "bg-red-500/15 border-red-400/40 text-red-300"
+                  : "bg-amber-500/15 border-amber-400/40 text-amber-300"
+              }`}
+            >
+              {mapFreshnessLabel}
             </span>
           </div>
           <h2 id="heading-aq-map" className="text-xl font-bold text-theme-text">
@@ -233,8 +287,8 @@ export default function AirQualityMapSection({
           role="alert"
           className="rounded-xl border border-amber-400/40 bg-theme-secondary/80 p-3.5 text-xs text-theme-muted"
         >
-          <strong className="text-amber-300">Partial Provider Notice:</strong> One or more cities could not be refreshed from FastAPI. Stale responses are clearly labelled{" "}
-          <strong className="text-theme-text">CACHED / STALE</strong> and missing cities show{" "}
+          <strong className="text-amber-300">Provider Freshness Notice:</strong> One or more cities could not be freshly refreshed from Open-Meteo. Previously retrieved fallback responses are labelled{" "}
+          <strong className="text-theme-text">STALE CACHED</strong> and missing cities show{" "}
           <strong className="text-theme-text">DATA UNAVAILABLE</strong>.
         </div>
       )}
@@ -333,7 +387,7 @@ export default function AirQualityMapSection({
                           </div>
                         </div>
 
-                        <div className="text-right shrink-0">
+                        <div className="text-right shrink-0 space-y-1">
                           {hasAqi && city.data ? (
                             <span
                               className={`inline-block rounded-lg border px-2.5 py-0.5 text-xs font-extrabold ${getBandBadgeStyle(
@@ -350,8 +404,13 @@ export default function AirQualityMapSection({
                             </span>
                           ) : (
                             <span className="rounded-lg border border-slate-600/50 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
-                              UNAVAILABLE
+                              DATA UNAVAILABLE
                             </span>
+                          )}
+                          {city.status === "stale-cached" && (
+                            <div className="text-[10px] font-bold uppercase text-amber-300">
+                              STALE CACHED
+                            </div>
                           )}
                         </div>
                       </div>
@@ -370,14 +429,14 @@ export default function AirQualityMapSection({
               </span>
               <span className="rounded bg-theme-secondary border border-theme-border px-2 py-0.5 text-[10px] font-semibold uppercase text-theme-text">
                 {activeCityState.status === "live-model"
-                  ? "Live Model"
+                  ? "LIVE MODEL"
                   : activeCityState.status === "stale-cached"
-                  ? "Cached / Stale"
+                  ? "STALE CACHED"
                   : activeCityState.status === "demo-mode"
-                  ? "Demo Mode"
+                  ? "DEMO MODE"
                   : activeCityState.status === "loading"
-                  ? "Loading"
-                  : "Data Unavailable"}
+                  ? "LOADING"
+                  : "DATA UNAVAILABLE"}
               </span>
             </div>
 
