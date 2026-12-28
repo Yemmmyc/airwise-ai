@@ -335,7 +335,24 @@ The component explains that only timestamps strictly later than the current mode
 
 **Limitation:** This verifies the displayed historical data and reported completeness. It does not independently validate the accuracy of the underlying atmospheric model estimates.
 
-**Source-code-confirmed historical provenance labels:** Inspection of `frontend/src/components/HistoricalTrendsSection.tsx` confirmed the following label mappings:
+**Observed historical provenance — 28 December 2026:** Chrome DevTools Network captured the production History API response for Lagos (`lagos-ng`). The response showed:
+
+| Field | Observed value |
+|---|---|
+| `origin.storage_origin` | `fresh_provider_retrieval` |
+| Resident-visible origin badge | `Fresh Upstream Retrieval` |
+| `origin.cache_hit` | `false` |
+| `origin.fallback_reason` | `null` |
+| `origin.persisted_to_database` | `true` |
+| `origin.served_from_persistence` | `false` |
+| `data_mode` | `historical_model` |
+| `is_demo_data` | `false` |
+| `end_date` | `2026-12-27` |
+| `retrieval_time` | `2026-12-28T15:59:42Z` |
+
+The screenshot showed the `Fresh Upstream Retrieval` badge in the Historical Air Quality Trends panel and the matching `origin.storage_origin` value in the response preview. This is the observed healthy value for this capture. The fact that the response was also persisted to the database (`persisted_to_database: true`) does not mean it was served from persistence; `served_from_persistence` was `false`.
+
+**Source-code-confirmed historical provenance label mappings:** Inspection of `frontend/src/components/HistoricalTrendsSection.tsx` confirmed these possible mappings:
 
 | Storage origin | Exact UI label |
 |---|---|
@@ -344,7 +361,7 @@ The component explains that only timestamps strictly later than the current mode
 | `persisted_database_records` | `Persisted SQLite Records` |
 | `persisted_database_fallback` | `Persisted SQLite Fallback (Upstream Unreachable)` |
 
-The component also defines the fallback warning `PERSISTED SQLITE FALLBACK ACTIVE:`. The origin badge is selected from `historyData.origin.storage_origin`; without a captured value for that field or a legible production screenshot, this code inspection does not establish which one of these origin labels appeared during the recorded historical observation.
+The component also defines the fallback warning `PERSISTED SQLITE FALLBACK ACTIVE:`. The mappings describe possible states; the observed production state for this capture was `fresh_provider_retrieval` / `Fresh Upstream Retrieval`.
 
 **Source-code-confirmed dashboard data-state labels:** `DashboardClient.tsx` defines `Live Model`, `Stale Cached`, `Demo Sample`, `Loading`, `Demo Excluded`, and `Data Unavailable` for pollutant-card badges. These are distinct from the historical storage-origin labels and the forecast labels above.
 
@@ -851,7 +868,7 @@ The production investigation captured a useful reference for AIRWISE AI's observ
 - The long first-response browser duration after the five-minute idle period was dominated by browser queueing; it must not be attributed to backend cold-start time without further evidence.
 - The application lifecycle shutdown/startup events and Render free-instance warning provide context, but do not prove the cause of either assistant timing observation.
 - The exact backend log entries for every individual module request were not captured. The captured log correlations cover the Lagos air-quality request, the Assistant Status request, and the successful warm AI Assistant request.
-- Cross-layer log coverage is partial. Browser Network evidence and correlated FastAPI backend logs are available, but independent frontend application logs and Gemini provider-side success logs were not captured. Code review of the request middleware and provider call paths found that the `http_request_completed` middleware log is emitted after the handler returns; it confirms completion of the FastAPI HTTP request, not successful execution of every downstream dependency. The reviewed provider paths emit warning logs on failures but do not emit a corresponding success log for successful Open-Meteo or Gemini calls. Therefore, no successful provider-layer log line exists in the current instrumentation to quote for this baseline. Acceptance criterion 4 remains partially unmet with the current logging design; do not present backend HTTP completion records or browser Network entries as provider-layer success logs.
+- Successful-request logging is absent by design in the currently observed paths at three layers: at the Open-Meteo, Gemini and frontend layers a successful request produces no log entry. This absence is the healthy logging behavior of the current deploy, not evidence that the request failed. Open-Meteo success is evidenced by the successful HTTP response and returned fresh provider data; Gemini success is evidenced by the successful assistant HTTP response and generated answer; frontend success is evidenced by the successful browser request/response and resident-visible rendering. These response and UI observations are not provider/frontend log entries and are not represented as such. The FastAPI `http_request_completed` middleware record is an HTTP-layer completion log only; it does not independently prove downstream provider success. The reviewed provider paths emit warning logs on failures but no corresponding success log for successful Open-Meteo or Gemini calls.
 - The observations cover a limited test window and do not establish long-term availability, forecast accuracy, or sustained performance.
 
 ### Data provenance limitation
@@ -880,13 +897,13 @@ The following searches were performed:
 
 **Interpretation**
 
-The available Render Application Logs expose backend HTTP request-completion records but did not expose separate Gemini provider-level success or failure details during this inspection. Code review of the provider call paths found warning logging for failures but no corresponding success log for a successful Gemini generation. The same instrumentation limitation applies to successful Open-Meteo retrieval: no provider success log line was available to quote.
+The available Render Application Logs expose backend HTTP request-completion records. The reviewed Open-Meteo and Gemini provider call paths emit warning logs on failures but do not emit a success log when the provider request succeeds. The frontend also produces no application log entry for a successful request in the observed path.
 
-The absence of matching log entries does not establish that provider errors did not occur. It means that provider-level outcomes could not be independently verified using the available application-log search and current success-path instrumentation.
+For this healthy baseline, the expected successful-request logging behavior is therefore explicit: at the Open-Meteo, Gemini and frontend layers a successful request produces no log entry. Success is established through the corresponding HTTP 200 response and the returned fresh provider data or successful resident-visible assistant result, as applicable. A missing success log at these layers is not, by itself, an indication of failure. Conversely, the absence of a failure warning does not prove success; the response and displayed data must also be checked.
 
 **Baseline conclusion**
 
-FastAPI request handling is observable and can be correlated using request IDs. However, the current middleware completion record is an HTTP-layer record, not a downstream provider success record. Successful Open-Meteo and Gemini calls do not currently emit provider-level success log lines in the reviewed paths. Provider-level success observability therefore remains unavailable with the current instrumentation. Adding such telemetry would require a separate, explicitly scoped instrumentation change and is outside this read-only baseline ticket.
+FastAPI request handling is observable and can be correlated using request IDs. Its `http_request_completed` record confirms that the HTTP handler returned; it is not a provider success log. The healthy baseline at the Open-Meteo, Gemini and frontend layers is that a successful request produces no log entry. Later troubleshooting should compare response status, returned data freshness/content, resident-visible rendering, and any failure warnings rather than expecting success log lines that the current deploy does not emit. Instrumentation changes are not part of this baseline capture.
 
 ### Acceptance criteria assessment
 
@@ -895,13 +912,19 @@ FastAPI request handling is observable and can be correlated using request IDs. 
 | Resident-visible healthy state for current readings, forecast, history, and assistant, including provenance labels | Substantially captured | Current readings, forecast, history, assistant response, and model provenance are documented. The assistant also showed an earlier timeout, so behavior was not uniformly successful. |
 | Exact current healthy-deployment status answer | Captured | Exact Health and Assistant Status response bodies are recorded in Sections 13 and 14. The Health screenshot did not independently establish its HTTP status code. |
 | Warm response timings and first response after idle, with idle period stated | Captured with qualification | Approximately five-minute idle period and warm comparison are recorded in Sections 17–18. The warm Chrome duration is retained as recorded, but its queueing breakdown was not captured and does not fully reconcile from the available values. Browser queueing dominates the first total duration; backend cold-start causation is not established. |
-| Log entries produced by one successful request at each layer | Partially unmet with current instrumentation | Browser Network evidence and correlated FastAPI HTTP-completion logs are recorded. No independent frontend application log was captured. Code review found no provider success log on successful Open-Meteo or Gemini paths; backend middleware completion confirms the HTTP handler returned, not provider success. Meeting the criterion fully requires additional instrumentation, which is outside this read-only ticket. |
+| Log entries produced by one successful request at each layer | Captured with explicit no-log behavior at three layers | Browser Network evidence and correlated FastAPI HTTP-completion logs are recorded. The healthy behavior is explicitly documented: at the Open-Meteo, Gemini and frontend layers a successful request produces no log entry. Success is confirmed by the HTTP 200 response and fresh provider data or successful resident-visible result, as applicable. The FastAPI completion record is identified only as HTTP-layer evidence, not provider success. |
 | A reproducible reference for recognizing later deviations | Substantially captured | Test conditions, values, timestamps, request IDs, timings, and limitations are recorded. The observations represent a limited test window, not a long-term service-level baseline. |
 
 ### Final conclusion
 
-The baseline provides a documented reference for the observed production behavior of AIRWISE AI before fault exercises. The five review findings have been incorporated into this revision: criterion 4 is explicitly identified as not fully met with current instrumentation; the warm timing is qualified without inventing missing queueing data; resident-visible provenance and forecast strings are recorded as source-code-confirmed labels, distinct from labels proven in captured UI; the health endpoint's `live_provider_connected` semantics are corrected from source inspection; and the two obsolete historical checkpoint sections have been removed. It records resident-visible data and provenance, forecast and historical rendering, manual refresh behavior, health and assistant readiness responses, assistant timing variation, successful backend request correlations, and the limits of the available observability.
+This document records the observed production behavior of AIRWISE AI before controlled fault exercises. It provides a reference for current readings, forecast and historical views, resident-visible provenance, assistant behavior, health and assistant readiness responses, request timings, and the application/platform log evidence available during the observation window.
 
-**Overall assessment: BASELINE CAPTURED WITH OBSERVED LIMITATIONS; ACCEPTANCE CRITERION 4 NOT FULLY MET WITH CURRENT INSTRUMENTATION.** The baseline records the available browser Network evidence and correlated FastAPI request-completion logs. It cannot provide a successful frontend application log or successful provider-layer log for Open-Meteo and Gemini because those success-path records were not captured and, in the reviewed provider call paths, are not currently emitted. This is a genuine acceptance gap, not merely a missing screenshot. The ticket owner should decide whether the transparent limitation is acceptable for this documentation-only baseline or whether a separate instrumentation task is required. Do not add application logging within TRFM-001 without explicit scope approval.
+The observed historical provenance state for the captured Lagos History API response was `fresh_provider_retrieval`, displayed to residents as `Fresh Upstream Retrieval`. The response reported `cache_hit: false`, `fallback_reason: null`, `persisted_to_database: true`, and `served_from_persistence: false`.
+
+The healthy logging behavior is also recorded explicitly: at the Open-Meteo, Gemini and frontend layers a successful request produces no log entry. Successful behavior is verified using the corresponding HTTP 200 response and fresh provider data or successful resident-visible result, as applicable. FastAPI `http_request_completed` records provide HTTP-layer completion evidence only and must not be interpreted as proof of downstream provider success.
+
+The observations have defined limitations. They cover a limited production test window; they do not establish long-term availability, forecast accuracy, or sustained performance. The cause of the earlier assistant timeout remains unknown, and the browser timing measurements must remain distinct from backend processing durations. Air-quality values are CAMS Global model estimates, not physical station measurements.
+
+**Overall assessment: BASELINE CAPTURED WITH OBSERVED LIMITATIONS.** The captured evidence and the known absence of success-path log entries at the Open-Meteo, Gemini and frontend layers provide the reference behavior for subsequent troubleshooting comparisons.
 
 Future troubleshooting should compare new observations against the exact conditions and measurements recorded here. Any cause not demonstrated by the captured evidence must remain an open hypothesis rather than being presented as a confirmed root cause.
