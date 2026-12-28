@@ -259,17 +259,7 @@ Additional observed dashboard/API details:
 
 **Evidence limitation:** A retrieval timestamp for this particular 06:00 response was not included in the captured details above. Do not infer one.
 
-## 8. Initial Evidence Checkpoint — Superseded by Later Findings
-
-At this earlier checkpoint, several acceptance items were still outstanding or only partially verified. The investigation subsequently captured additional evidence in Sections 11–20, including the forecast, history, health and Assistant Status endpoints, Lagos API response, backend log correlations, provider-log searches, and AI Assistant timing tests.
-
-This checkpoint is retained to show the progression of the investigation. It is **not** the final status of the ticket. The consolidated assessment in Section 21 supersedes the preliminary status below.
-
-## 9. Preliminary Assessment — Historical Checkpoint
-
-At the time this checkpoint was written, the baseline was recorded as partially verified. Later observations expanded the evidence set. Do not use this historical checkpoint as the current completion status; use Section 21 for the consolidated assessment.
-
-## 10. Evidence capture notes
+## 8. Evidence capture notes
 
 When adding evidence:
 1. Record the date, local time, timezone, environment, and test action.
@@ -280,7 +270,7 @@ When adding evidence:
 6. Redact credentials, tokens, cookies, API keys, and other secrets from screenshots and logs.
 7. Do not make production changes or introduce faults as part of this baseline ticket.
 
-## 11. Hourly Forecast — Expanded Table Verification
+## 9. Hourly Forecast — Expanded Table Verification
 
 **Test environment:** Production frontend, Chrome browser.
 
@@ -306,7 +296,15 @@ When adding evidence:
 
 **Limitation:** This confirms successful rendering and apparent completeness of the displayed records. It does not independently establish forecast accuracy or verify the underlying provider response.
 
-## 12. Historical Trends — Expanded Table Verification
+**Source-code-confirmed resident-visible forecast labels:** Inspection of `frontend/src/components/DashboardClient.tsx` confirmed these exact strings in the forecast component:
+- `HOURLY FORECAST (FUTURE MODEL POINTS ONLY)`
+- `HISTORICAL MODEL DATA EXCLUDED ({historicalModelCount} earlier hours omitted)` — the number in parentheses is dynamically populated; the captured API response reported 10 earlier historical hours omitted.
+- `Future Hourly Atmospheric Model Forecast — {activeLocation.display_name}`
+- Individual cards use `+1h Forecast`, `+2h Forecast`, and subsequent hour offsets.
+
+The component explains that only timestamps strictly later than the current model observation time are displayed and that hourly API intervals are interpolated from three-hourly CAMS Global model fields. These are source-code-confirmed labels and rendering rules; the source inspection alone does not prove which exact badge text was visible in every earlier screenshot.
+
+## 10. Historical Trends — Expanded Table Verification
 
 **Test environment:** Production frontend, Chrome browser.
 
@@ -337,7 +335,20 @@ When adding evidence:
 
 **Limitation:** This verifies the displayed historical data and reported completeness. It does not independently validate the accuracy of the underlying atmospheric model estimates.
 
-## 13. AIRWISE AI Assistant — First Production Request
+**Source-code-confirmed historical provenance labels:** Inspection of `frontend/src/components/HistoricalTrendsSection.tsx` confirmed the following label mappings:
+
+| Storage origin | Exact UI label |
+|---|---|
+| `fresh_provider_retrieval` | `Fresh Upstream Retrieval` |
+| `historical_cache` | `Historical In-Memory Cache` |
+| `persisted_database_records` | `Persisted SQLite Records` |
+| `persisted_database_fallback` | `Persisted SQLite Fallback (Upstream Unreachable)` |
+
+The component also defines the fallback warning `PERSISTED SQLITE FALLBACK ACTIVE:`. The origin badge is selected from `historyData.origin.storage_origin`; without a captured value for that field or a legible production screenshot, this code inspection does not establish which one of these origin labels appeared during the recorded historical observation.
+
+**Source-code-confirmed dashboard data-state labels:** `DashboardClient.tsx` defines `Live Model`, `Stale Cached`, `Demo Sample`, `Loading`, `Demo Excluded`, and `Data Unavailable` for pollutant-card badges. These are distinct from the historical storage-origin labels and the forecast labels above.
+
+## 11. AIRWISE AI Assistant — First Production Request
 
 **Test environment:** Production frontend, Chrome browser.
 
@@ -372,7 +383,7 @@ Request timed out after 35s waiting for FastAPI backend
 
 **Unknowns:** The underlying cause has not been established. Possible areas for later investigation include Render cold-start behavior, FastAPI request processing, Gemini response latency, or dependency delays.
 
-**Baseline decision:** Record this as an unsuccessful first assistant request. The later retry and separate five-minute-idle test are documented independently in Sections 14 and 19. Do not classify the assistant as consistently healthy based solely on its ready indicator or backend connection status.
+**Baseline decision:** Record this as an unsuccessful first assistant request. The later retry and separate five-minute-idle test are documented independently in Sections 12 and 17. Do not classify the assistant as consistently healthy based solely on its ready indicator or backend connection status.
 
 **Additional test condition:** The production dashboard had been idle before the user navigated to the AIRWISE AI Assistant. The first assistant request was submitted after this idle period.
 
@@ -380,7 +391,7 @@ Request timed out after 35s waiting for FastAPI backend
 
 **Idle period before first request:** Longer period; exact duration not measured.
 
-## 14. AI Assistant — Idle Timeout and Recovery Observation
+## 12. AI Assistant — Idle Timeout and Recovery Observation
 
 **Test date:** 28 December 2026
 **Environment:** Production AIRWISE AI
@@ -388,7 +399,7 @@ Request timed out after 35s waiting for FastAPI backend
 **Feature:** AIRWISE AI Urban Air-Quality Assistant
 **Model:** Gemini 3.5 Flash Lite
 
-### 14.1 Initial test conditions
+### 12.1 Initial test conditions
 
 The application had been left idle before the AI Assistant feature was opened.
 
@@ -402,7 +413,7 @@ The following prompt was submitted:
 
 > Based on the latest verified air-quality data for Lagos, what is the current AQI, what does it mean for sensitive groups, and what practical precautions should residents take today?
 
-### 14.2 Initial response — timeout
+### 12.2 Initial response — timeout
 
 Observed:
 - The assistant displayed a loading message: `Grounding Gemini response in verified Open-Meteo CAMS Global data for Lagos, Nigeria...`
@@ -417,7 +428,7 @@ The accompanying message stated:
 
 A **Re-check Assistant Status** button was displayed.
 
-### 14.3 Re-check Assistant Status
+### 12.3 Re-check Assistant Status
 
 The user clicked **Re-check Assistant Status**.
 
@@ -425,7 +436,7 @@ The user clicked **Re-check Assistant Status**.
 
 No successful status-check result was observed.
 
-### 14.4 Recovery test — browser refresh and retry
+### 12.4 Recovery test — browser refresh and retry
 
 The user manually refreshed the website and submitted the same prompt again.
 
@@ -435,7 +446,7 @@ Observed:
 - The loading period lasted approximately **10–12 seconds**.
 - The assistant successfully generated and displayed a response.
 
-### 14.5 Successful assistant response
+### 12.5 Successful assistant response
 
 The generated response was structured into four clearly separated sections:
 
@@ -446,7 +457,7 @@ The generated response was structured into four clearly separated sections:
 
 The response also displayed the Gemini model label and generated-response metadata.
 
-### 14.6 Interpretation
+### 12.6 Interpretation
 
 The observations show that the AI Assistant did not complete its first request after the application had been idle. The request timed out after the displayed 35-second waiting period.
 
@@ -456,7 +467,7 @@ This suggests a possible relationship between the idle period, backend availabil
 
 The successful retry demonstrates that the assistant could generate a grounded response after the refresh. It does not, by itself, establish why the initial request timed out or whether the status-check control is functioning correctly.
 
-### 14.7 Evidence and outstanding checks
+### 12.7 Evidence and outstanding checks
 
 | Evidence | Status |
 |---|---|
@@ -475,13 +486,13 @@ The successful retry demonstrates that the assistant could generate a grounded r
 
 **Scope note:** This was an observation-only production test. No application changes, configuration changes, or fault injection were performed.
 
-## 15. Production Health Endpoint — December 28, 2026
+## 13. Production Health Endpoint — December 28, 2026
 
 **Environment:** Production
 **Endpoint:** `/api/v1/health`
 **Backend:** `https://airwise-ai-pwxq.onrender.com`
 
-### 15.1 Observed response
+### 13.1 Observed response
 
 The endpoint returned the following JSON response in Chrome:
 
@@ -501,7 +512,7 @@ The endpoint returned the following JSON response in Chrome:
 }
 ```
 
-### 15.2 Field interpretation
+### 13.2 Field interpretation
 
 | Field | Observed value | Interpretation |
 |---|---|---|
@@ -512,36 +523,34 @@ The endpoint returned the following JSON response in Chrome:
 | `data_mode` | `live_model` | Application reports live-model data mode. |
 | `provider_configured` | `true` | Provider configuration exists. |
 | `provider_name` | `Open-Meteo (CAMS Global)` | Configured provider. |
-| `live_provider_connected` | `false` | Active provider connectivity is not confirmed by this field. |
+| `live_provider_connected` | `false` | Expected constant for the lightweight `/health` endpoint; this endpoint performs no outbound provider connectivity probe. |
 | `assistant_configured` | `true` | Assistant configuration exists. |
 | `history_store_status` | `ok` | History store reports OK. |
 | `supported_locations_count` | `4` | Four supported locations are reported. |
 
-### 15.3 Interpretation and findings
+### 13.3 Interpretation and findings
 
-The health endpoint reports an overall API status of `ok`. It also reports that the provider and assistant are configured and that the history store status is `ok`.
+The health endpoint reports an overall API status of `ok`. It also reports that the provider URL is configured, the assistant is configured, and the history store status is `ok`.
 
-However, `live_provider_connected` is `false`. This means the health response does not confirm an active connection to Open-Meteo.
+Source inspection of `backend/app/schemas/dashboard.py` and `backend/app/api/v1/routes.py` resolves `live_provider_connected: false`: the lightweight `/health` handler intentionally performs zero outbound network probes and explicitly sets this field to `false`. It is an expected value for this endpoint, not evidence of a provider outage or a contradiction with dashboard data.
 
-An important observation is that the production dashboard had previously displayed live provider model data, even though this health response reported `live_provider_connected: false`.
+`provider_configured: true` is calculated from whether the configured Open-Meteo base URL is non-empty. It confirms configuration, not current provider reachability. Actual provider availability must be assessed from an air-quality request and its response metadata. The captured Lagos request in Section 15 returned HTTP 200 and identified Open-Meteo CAMS Global, but `cache_hit: true` means that transaction does not prove a fresh upstream request occurred.
 
-These observations appear inconsistent, but they do not establish that the provider is unreachable. The health field and the dashboard's actual data request may represent different checks or different moments in time.
-
-### 15.4 Evidence limitations
+### 13.4 Evidence limitations
 
 - The browser screenshot confirmed the response body, but did not independently establish the HTTP status code.
-- The health response does not establish whether a live provider request succeeds.
-- No corresponding backend log entry has yet been captured to confirm provider retrieval.
+- The endpoint intentionally performs no outbound provider probe. `provider_configured: true` confirms URL configuration only; it does not establish current provider reachability.
+- The captured Lagos API transaction was served from cache, so it does not prove a fresh upstream provider retrieval during that request.
 
-### 15.5 Follow-up evidence captured
+### 13.5 Follow-up evidence captured
 
-The later Lagos API inspection in Section 17 established that the backend returned a successful HTTP 200 response containing Open-Meteo CAMS Global model data. The response metadata reported `cache_hit: true`, so fresh upstream provider retrieval during that particular transaction remained unverified.
+The later Lagos API inspection in Section 15 established that the backend returned a successful HTTP 200 response containing Open-Meteo CAMS Global model data. The response metadata reported `cache_hit: true`, so fresh upstream provider retrieval during that particular transaction remained unverified.
 
-The `live_provider_connected: false` health-field meaning also remained unresolved. The API response and health response are distinct observations and should not be treated as contradictory proof of provider failure.
+Source inspection resolved the health-field semantics: `live_provider_connected: false` is deliberately returned by the lightweight health handler because it makes no outbound connectivity probe. `provider_configured: true` confirms that the provider URL is configured, not that the provider is reachable at that moment.
 
-**Current finding:** The health endpoint reports `status: ok`, but this response alone does not confirm active provider connectivity. No production changes or fault injection were performed.
+**Current finding:** The health endpoint reports `status: ok`; provider configuration is present, but live upstream connectivity is not tested by this endpoint. No production changes or fault injection were performed.
 
-## 16. Production Assistant Status Endpoint — December 28, 2026
+## 14. Production Assistant Status Endpoint — December 28, 2026
 
 **Endpoint**
 
@@ -577,14 +586,14 @@ This confirms the readiness state reported by the endpoint at the time of observ
 
 **Baseline reference:** A later observation can be compared against the exact status fields, model, SDK, HTTP result, and response message recorded above.
 
-## 17. Lagos Air-Quality API — Provider Response Verification
+## 15. Lagos Air-Quality API — Provider Response Verification
 
 **Test date:** December 28, 2026
 **Environment:** Production
 **Location:** Lagos, Nigeria (`lagos-ng`)
 **Endpoint:** `GET /api/v1/air-quality?location_id=lagos-ng`
 
-### 17.1 HTTP request observations
+### 15.1 HTTP request observations
 
 | Field | Observed value |
 |---|---|
@@ -596,7 +605,7 @@ This confirms the readiness state reported by the endpoint at the time of observ
 | Response date | `2026-12-28 09:32:59 GMT` |
 | Frontend origin | `https://frontend-lovat-rho-21.vercel.app` |
 
-### 17.2 Provider response observations
+### 15.2 Provider response observations
 
 | Field | Observed value |
 |---|---|
@@ -613,7 +622,7 @@ This confirms the readiness state reported by the endpoint at the time of observ
 | Observation time | `2026-12-28T10:00` (Africa/Lagos) |
 | Retrieval time | `2026-12-28T09:32:27Z` |
 
-### 17.3 Cache and fallback indicators
+### 15.3 Cache and fallback indicators
 
 The response's provenance metadata reported:
 
@@ -625,7 +634,7 @@ The response's provenance metadata reported:
 | `is_demo_data` | `false` | Response was not identified as demo data. |
 | `is_physical_station_measurement` | `false` | Data represents model estimates, not physical station measurements. |
 
-### 17.4 Interpretation
+### 15.4 Interpretation
 
 The production frontend successfully reached the backend and received HTTP 200 with a complete JSON response containing Open-Meteo CAMS Global model data.
 
@@ -635,17 +644,17 @@ However, `cache_hit: true` is important. This request was served from cache, so 
 
 The response's retrieval timestamp was approximately 32 seconds before the HTTP response date. The model observation timestamp was approximately 32 minutes before retrieval.
 
-### 17.5 Current finding
+### 15.5 Current finding
 
 **Finding:** Backend API response successful; provider data returned from cache.
 
-The corresponding Render backend log was subsequently located and correlated using request ID `6c502c667ec54f10a3e6ac09b6a1bc54`. See Section 18.
+The corresponding Render backend log was subsequently located and correlated using request ID `6c502c667ec54f10a3e6ac09b6a1bc54`. See Section 16.
 
 **Not established:** Whether a fresh request from the backend to Open-Meteo succeeds when the cache is missed or refreshed.
 
 No production changes or cache manipulation were performed.
 
-## 18. Production Backend Log Correlation — 28 December 2026
+## 16. Production Backend Log Correlation — 28 December 2026
 
 ### Test objective
 Correlate the successful Lagos air-quality request observed in Chrome DevTools with its corresponding production backend log entry.
@@ -726,7 +735,7 @@ A backend HTTP 200 completion record must therefore not be treated as conclusive
 
 **Baseline limitation:** Gemini provider-level success and failure observability has not yet been independently established from the available Render logs. This is an observability limitation, not evidence that Gemini is currently failing.
 
-## 19. AI Assistant — First Response After Idle
+## 17. AI Assistant — First Response After Idle
 
 ### Test conditions
 - Environment: Production AIRWISE AI frontend.
@@ -759,7 +768,7 @@ This test did not produce a timeout. The earlier timeout observation remains a s
 
 **Baseline result:** Successful first AI Assistant response after idle; total explanation duration 29.47 seconds.
 
-## 20. AI Assistant — Warm Response Comparison
+## 18. AI Assistant — Warm Response Comparison
 
 ### Test conditions
 The second request was submitted shortly after the successful first response, without another five-minute idle period.
@@ -770,9 +779,9 @@ The same Lagos air-quality question was used to maintain consistency.
 
 | Measurement | First response after idle | Second warm response |
 |---|---:|---:|
-| Explanation duration | 29.47 s | 3.62 s |
+| Chrome DevTools recorded explanation duration | 29.47 s | 3.62 s |
 | Waiting for server response | 3.62 s | 2.48 s |
-| Browser queueing | 25.85 s | Not shown in captured timing |
+| Browser queueing | 25.85 s | Not captured |
 | Content download | 2.66 ms | 0.64 ms |
 | HTTP status | 200 | 200 |
 
@@ -782,13 +791,13 @@ The second response used Gemini 3.5 Flash-Lite and displayed generation timestam
 
 Both requests completed successfully.
 
-The second response was substantially faster, with an explanation duration of 3.62 seconds compared with 29.47 seconds for the first response. This represents an approximately 87.7% reduction in measured explanation duration.
+Chrome DevTools recorded an explanation duration of 29.47 seconds for the first request and 3.62 seconds for the second request. The first request's captured timing was dominated by browser queueing (25.85 seconds). For the second request, the captured server-wait value was 2.48 seconds and content download was 0.64 ms; the queueing value was not captured.
 
-The first request's timing was dominated by browser queueing (25.85 seconds). The second request showed 2.48 seconds waiting for the server response.
+The warm timing breakdown is incomplete and does not fully reconcile to the recorded 3.62-second explanation duration from the values available in the capture. The 3.62-second figure is retained as the recorded Chrome duration, not recalculated from the incomplete breakdown. No unsupported explanation is assigned to the difference. The separate FastAPI log duration of 2,148.31 ms is a backend measurement and is not interchangeable with Chrome's browser duration.
 
-The observed improvement establishes a difference between the two request timings. It does not independently establish that backend cold-start behavior caused the initial delay.
+The observed timing difference does not independently establish that backend cold-start behavior caused the initial delay.
 
-**Baseline conclusion:** The AI Assistant successfully handled both the first request after idle and a subsequent warm request. Observed explanation durations were 29.47 seconds and 3.62 seconds respectively.
+**Baseline conclusion:** Both requests returned HTTP 200. Chrome recorded explanation durations of 29.47 seconds after approximately five minutes idle and 3.62 seconds for the subsequent request. The warm timing breakdown is incomplete; backend and browser measurements are recorded separately.
 
 
 ### Backend log correlation for the warm request
@@ -809,7 +818,7 @@ Render logs also showed an application shutdown at approximately 11:29:59 WAT, a
 
 **Correlation finding:** The warm assistant request reached FastAPI and completed successfully. The backend log does not independently establish Gemini's internal processing time.
 
-## 21. Consolidated Baseline Assessment — TRFM-001
+## 19. Consolidated Baseline Assessment — TRFM-001
 
 ### Overall result
 
@@ -837,12 +846,12 @@ The production investigation captured a useful reference for AIRWISE AI's observ
 ### Observed limitations and unresolved questions
 
 - Fresh upstream Open-Meteo retrieval during the captured cached Lagos API transaction was not established.
-- The meaning and operational implications of `live_provider_connected: false` were not independently verified.
+- The health endpoint does not test live provider connectivity. `live_provider_connected: false` is an intentional constant for this lightweight check; `provider_configured: true` confirms URL configuration only.
 - The cause of the earlier AI Assistant timeout remains unknown.
 - The long first-response browser duration after the five-minute idle period was dominated by browser queueing; it must not be attributed to backend cold-start time without further evidence.
 - The application lifecycle shutdown/startup events and Render free-instance warning provide context, but do not prove the cause of either assistant timing observation.
 - The exact backend log entries for every individual module request were not captured. The captured log correlations cover the Lagos air-quality request, the Assistant Status request, and the successful warm AI Assistant request.
-- Cross-layer log coverage is partial. Browser Network evidence and correlated FastAPI backend logs are available, but independent frontend application logs and Gemini provider-side logs were not captured. Acceptance criterion 4 is therefore only partially evidenced; backend HTTP completion records must not be presented as direct proof of Gemini provider success.
+- Cross-layer log coverage is partial. Browser Network evidence and correlated FastAPI backend logs are available, but independent frontend application logs and Gemini provider-side success logs were not captured. Code review of the request middleware and provider call paths found that the `http_request_completed` middleware log is emitted after the handler returns; it confirms completion of the FastAPI HTTP request, not successful execution of every downstream dependency. The reviewed provider paths emit warning logs on failures but do not emit a corresponding success log for successful Open-Meteo or Gemini calls. Therefore, no successful provider-layer log line exists in the current instrumentation to quote for this baseline. Acceptance criterion 4 remains partially unmet with the current logging design; do not present backend HTTP completion records or browser Network entries as provider-layer success logs.
 - The observations cover a limited test window and do not establish long-term availability, forecast accuracy, or sustained performance.
 
 ### Data provenance limitation
@@ -871,28 +880,28 @@ The following searches were performed:
 
 **Interpretation**
 
-The available Render Application Logs expose backend HTTP request-completion records but did not expose separate Gemini provider-level success or failure details during this inspection.
+The available Render Application Logs expose backend HTTP request-completion records but did not expose separate Gemini provider-level success or failure details during this inspection. Code review of the provider call paths found warning logging for failures but no corresponding success log for a successful Gemini generation. The same instrumentation limitation applies to successful Open-Meteo retrieval: no provider success log line was available to quote.
 
-The absence of matching log entries does not establish that provider errors did not occur. It means that provider-level outcomes could not be independently verified using the available application-log search.
+The absence of matching log entries does not establish that provider errors did not occur. It means that provider-level outcomes could not be independently verified using the available application-log search and current success-path instrumentation.
 
 **Baseline conclusion**
 
-Backend request handling is observable and can be correlated using request IDs. Gemini provider-level observability remains unverified. Further investigation would require provider-specific telemetry or more detailed application logging, which is outside the scope of this baseline capture.
+FastAPI request handling is observable and can be correlated using request IDs. However, the current middleware completion record is an HTTP-layer record, not a downstream provider success record. Successful Open-Meteo and Gemini calls do not currently emit provider-level success log lines in the reviewed paths. Provider-level success observability therefore remains unavailable with the current instrumentation. Adding such telemetry would require a separate, explicitly scoped instrumentation change and is outside this read-only baseline ticket.
 
 ### Acceptance criteria assessment
 
 | Acceptance criterion | Assessment | Evidence / limitation |
 |---|---|---|
 | Resident-visible healthy state for current readings, forecast, history, and assistant, including provenance labels | Substantially captured | Current readings, forecast, history, assistant response, and model provenance are documented. The assistant also showed an earlier timeout, so behavior was not uniformly successful. |
-| Exact current healthy-deployment status answer | Captured | Exact Health and Assistant Status response bodies are recorded in Sections 15 and 16. The Health screenshot did not independently establish its HTTP status code. |
-| Warm response timings and first response after idle, with idle period stated | Captured with qualification | Approximately five-minute idle period and warm comparison are recorded in Sections 19–20. Browser queueing dominates the first total duration; backend cold-start causation is not established. |
-| Log entries produced by one successful request at each layer | Partially captured | Browser Network evidence and correlated backend logs are recorded. Independent frontend application logs and Gemini provider-side logs were not available in the inspected evidence. |
+| Exact current healthy-deployment status answer | Captured | Exact Health and Assistant Status response bodies are recorded in Sections 13 and 14. The Health screenshot did not independently establish its HTTP status code. |
+| Warm response timings and first response after idle, with idle period stated | Captured with qualification | Approximately five-minute idle period and warm comparison are recorded in Sections 17–18. The warm Chrome duration is retained as recorded, but its queueing breakdown was not captured and does not fully reconcile from the available values. Browser queueing dominates the first total duration; backend cold-start causation is not established. |
+| Log entries produced by one successful request at each layer | Partially unmet with current instrumentation | Browser Network evidence and correlated FastAPI HTTP-completion logs are recorded. No independent frontend application log was captured. Code review found no provider success log on successful Open-Meteo or Gemini paths; backend middleware completion confirms the HTTP handler returned, not provider success. Meeting the criterion fully requires additional instrumentation, which is outside this read-only ticket. |
 | A reproducible reference for recognizing later deviations | Substantially captured | Test conditions, values, timestamps, request IDs, timings, and limitations are recorded. The observations represent a limited test window, not a long-term service-level baseline. |
 
 ### Final conclusion
 
-The baseline provides a documented reference for the observed production behavior of AIRWISE AI before fault exercises. It records resident-visible data and provenance, forecast and historical rendering, manual refresh behavior, health and assistant readiness responses, assistant timing variation, successful backend request correlations, and the limits of the available observability.
+The baseline provides a documented reference for the observed production behavior of AIRWISE AI before fault exercises. The five review findings have been incorporated into this revision: criterion 4 is explicitly identified as not fully met with current instrumentation; the warm timing is qualified without inventing missing queueing data; resident-visible provenance and forecast strings are recorded as source-code-confirmed labels, distinct from labels proven in captured UI; the health endpoint's `live_provider_connected` semantics are corrected from source inspection; and the two obsolete historical checkpoint sections have been removed. It records resident-visible data and provenance, forecast and historical rendering, manual refresh behavior, health and assistant readiness responses, assistant timing variation, successful backend request correlations, and the limits of the available observability.
 
-**Overall assessment: BASELINE CAPTURED WITH OBSERVED LIMITATIONS.** Acceptance criterion 4 remains partially evidenced because independent frontend and Gemini provider-side logs were not captured. This gap is explicitly documented and should not be concealed by treating backend HTTP 200 records as provider-level proof.
+**Overall assessment: BASELINE CAPTURED WITH OBSERVED LIMITATIONS; ACCEPTANCE CRITERION 4 NOT FULLY MET WITH CURRENT INSTRUMENTATION.** The baseline records the available browser Network evidence and correlated FastAPI request-completion logs. It cannot provide a successful frontend application log or successful provider-layer log for Open-Meteo and Gemini because those success-path records were not captured and, in the reviewed provider call paths, are not currently emitted. This is a genuine acceptance gap, not merely a missing screenshot. The ticket owner should decide whether the transparent limitation is acceptable for this documentation-only baseline or whether a separate instrumentation task is required. Do not add application logging within TRFM-001 without explicit scope approval.
 
 Future troubleshooting should compare new observations against the exact conditions and measurements recorded here. Any cause not demonstrated by the captured evidence must remain an open hypothesis rather than being presented as a confirmed root cause.
